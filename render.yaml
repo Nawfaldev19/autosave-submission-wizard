@@ -1,0 +1,68 @@
+# Render Blueprint: one free Node web service (GraphQL API) and one free static site
+# (the React app). The database is a free Neon Postgres; paste its connection string
+# when Render asks for DATABASE_URL. Steps are in docs/how-to/deploy-render.md.
+# Nothing is deployed until you apply the Blueprint on Render (New > Blueprint).
+#
+# The app calls /graphql and /manuscripts on its own origin (the session cookie stays
+# first-party), which Vite's proxy provides in development. Here the static site
+# rewrites those paths to the API instead.
+services:
+  - type: web
+    name: submission-wizard-api
+    runtime: node
+    plan: free
+    # Dev dependencies are needed at run time too (tsx), so install them despite NODE_ENV.
+    buildCommand: npm ci --include=dev
+    # Migrates, seeds only an empty database, then starts the API.
+    startCommand: >-
+      npm run seed --workspace @submission-wizard/server -- --if-empty &&
+      npm run start --workspace @submission-wizard/server
+    envVars:
+      - key: NODE_VERSION
+        value: "24"
+      - key: NODE_ENV
+        value: production
+      # Neon connection string (direct, not pooled), e.g. postgresql://...neon.tech/submission_wizard?sslmode=require
+      - key: DATABASE_URL
+        sync: false
+      # Render generates a random value on first deploy; nobody has to paste a secret.
+      - key: SESSION_SECRET
+        generateValue: true
+      # The static site's origin (no trailing slash). Change it if Render renames the site.
+      - key: ALLOWED_ORIGINS
+        value: https://submission-wizard-web.onrender.com
+      # Uploaded manuscripts go to the free, ephemeral disk and are lost on restart.
+      - key: STORAGE_DIR
+        value: ./storage
+
+  - type: web
+    name: submission-wizard-web
+    runtime: static
+    buildCommand: npm ci && npm run build
+    staticPublishPath: web/dist
+    envVars:
+      - key: NODE_VERSION
+        value: "24"
+    routes:
+      - type: rewrite
+        source: /graphql
+        destination: https://submission-wizard-api.onrender.com/graphql
+      - type: rewrite
+        source: /manuscripts/*
+        destination: https://submission-wizard-api.onrender.com/manuscripts/*
+      - type: rewrite
+        source: /*
+        destination: /index.html
+    headers:
+      - path: /*
+        name: Content-Security-Policy
+        value: "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+      - path: /*
+        name: X-Content-Type-Options
+        value: nosniff
+      - path: /*
+        name: X-Frame-Options
+        value: DENY
+      - path: /*
+        name: Referrer-Policy
+        value: strict-origin-when-cross-origin
